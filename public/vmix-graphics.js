@@ -516,14 +516,104 @@ function vgLookupToken(map, token) {
     return token;
 }
 
+/** Masters-regatta class codes the lookup sheet does not carry (e.g. "Mst C", "A-C", "MNv"). */
+const VG_EVENT_CLASS_EXTRA = {
+    Mst: 'Masters',
+    MNv: 'Masters Novice',
+    MNw: 'Masters New',
+};
+
+/** Possessive gender labels for broadcast event names ("Women's Masters C 2x"). */
+const VG_EVENT_GENDER_FULL = {
+    B: "Boys'",
+    G: "Girls'",
+    M: "Men's",
+    Mx: 'Mixed',
+    W: "Women's",
+};
+
+/** Trailing qualifiers on an event type, e.g. "Opn 1X (P)" → "(Para)". */
+const VG_EVENT_SUFFIX_FULL = {
+    '(P)': '(Para)',
+    '(E)': '(Exhibition)',
+};
+
+/** Masters age-grade range such as "A-C" or "G-M". */
+function vgIsMastersGradeRange(token) {
+    return /^[A-M]-[A-M]$/.test(token);
+}
+
+/** Boat class token ("2X", "4X+", "8+", "2-", coastal "C2X") → { prefix, seats, scull, rig } or null. */
+function vgParseBoatToken(token) {
+    const m = String(token || '').match(/^([A-Za-z]*)(\d)(X?)([+-]?)$/i);
+    if (!m) return null;
+    return { prefix: m[1], seats: m[2], scull: !!m[3], rig: m[4] };
+}
+
+/**
+ * Expand the class tokens between gender and boat ("Mst C", "A-C", "U18", "#2 Int").
+ * Lookup names win; masters codes and grade ranges fall back to the table above.
+ */
+function vgExpandEventClassTokens(tokens, lookup) {
+    const out = [];
+    for (const token of tokens) {
+        if (VG_EVENT_CLASS_EXTRA[token]) {
+            out.push(VG_EVENT_CLASS_EXTRA[token]);
+        } else if (vgIsMastersGradeRange(token)) {
+            if (!out.includes('Masters')) out.push('Masters');
+            out.push(token);
+        } else {
+            out.push(vgLookupToken(lookup?.class, token));
+        }
+    }
+    return out.join(' ');
+}
+
+/** Split "W Mst C 2X (P)" into { gender, classTokens, boat, suffixes } without renaming anything. */
+function vgSplitEventType(eventType) {
+    const suffixes = [];
+    let core = String(eventType || '').trim();
+    let m;
+    while ((m = core.match(/\s*(\([^)]*\)|\[[^\]]*\])\s*$/))) {
+        suffixes.unshift(m[1]);
+        core = core.slice(0, m.index).trim();
+    }
+    const tokens = core ? core.split(/\s+/) : [];
+    let gender = '';
+    if (tokens.length > 1 && VG_EVENT_GENDER_FULL[tokens[0]]) gender = tokens.shift();
+    let boat = '';
+    if (tokens.length > 1 && vgParseBoatToken(tokens[tokens.length - 1])) boat = tokens.pop();
+    return { gender, classTokens: tokens, boat, suffixes };
+}
+
 function vgExpandEventName(eventType, lookup) {
     if (!lookup || !eventType) return eventType;
-    const parts = eventType.trim().split(/\s+/);
-    if (parts.length < 3) return eventType;
-    const g = vgLookupToken(lookup.gender, parts[0]);
-    const c = vgLookupToken(lookup.class, parts[1]);
-    const b = vgLookupToken(lookup.boat, parts[2]);
-    return `${g} ${c} ${b}`;
+    const { gender, classTokens, boat, suffixes } = vgSplitEventType(eventType);
+    if (!gender || !boat) return eventType;
+    const g = vgLookupToken(lookup.gender, gender);
+    const c = vgExpandEventClassTokens(classTokens, lookup);
+    const b = vgLookupToken(lookup.boat, boat);
+    return [g, c, b, ...suffixes].filter(Boolean).join(' ');
+}
+
+/**
+ * Full-length broadcast event name: "W Mst C 2X" → "Women's Masters C 2x".
+ * Gender and class are spelled out; the boat class keeps rowing notation in lower case.
+ */
+function vgFormatEventNameFull(eventType, lookup) {
+    const raw = String(eventType || '').trim();
+    if (!raw) return '';
+    const { gender, classTokens, boat, suffixes } = vgSplitEventType(raw);
+    const g = gender ? VG_EVENT_GENDER_FULL[gender] : '';
+    const c = vgExpandEventClassTokens(classTokens, lookup);
+    let b = '';
+    const parsed = boat ? vgParseBoatToken(boat) : null;
+    if (parsed) {
+        const prefix = parsed.prefix.toUpperCase() === 'C' ? 'Coastal ' : parsed.prefix;
+        b = `${prefix}${parsed.seats}${parsed.scull ? 'x' : ''}${parsed.rig}`;
+    }
+    const tail = suffixes.map((sfx) => VG_EVENT_SUFFIX_FULL[sfx] || sfx);
+    return [g, c, b, ...tail].filter(Boolean).join(' ');
 }
 
 function vgParseClubCode(raw) {
@@ -3047,7 +3137,9 @@ function vgRenderLower(layer, race) {
             raceEl.appendChild(vgEl('span', 'vg-lower-race-round', race.round));
         }
         body.appendChild(raceEl);
-        body.appendChild(vgEl('h2', 'vg-lower-event', fullName));
+        body.appendChild(
+            vgEl('h2', 'vg-lower-event', vgFormatEventNameFull(race.eventType, vgState.lookup)),
+        );
         panel.appendChild(body);
         main.appendChild(panel);
         main.appendChild(vgKriCreateLowerSponsorBox());
