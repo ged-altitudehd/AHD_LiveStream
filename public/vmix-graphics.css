@@ -1322,7 +1322,7 @@ html.vg-preview .vg-stage {
     font-size: 26px;
     font-weight: 700;
     line-height: 1.1;
-    color: var(--kri-brand-white);
+    color: #fff;
     white-space: nowrap;
 }
 
