@@ -3130,16 +3130,21 @@ function vgRenderLower(layer, race) {
         }
         const body = vgEl('div', 'vg-kri-lower-body');
         body.dataset.vgLayout = 'kri-lower-body';
-        body.appendChild(vgEl('p', 'vg-lower-meta', `Race ${race.race}`));
+        const metaEl = vgEl('p', 'vg-lower-meta', `Race ${race.race}`);
+        metaEl.dataset.vgLayout = 'lower-meta';
+        body.appendChild(metaEl);
         const raceEl = vgEl('p', 'vg-lower-race');
-        raceEl.appendChild(vgEl('span', 'vg-lower-race-time', vgFormatTime(race.startAt)));
+        raceEl.dataset.vgLayout = 'lower-race';
+        const timeEl = vgEl('span', 'vg-lower-race-time', vgFormatTime(race.startAt));
+        timeEl.dataset.vgLayout = 'lower-race-time';
+        raceEl.appendChild(timeEl);
         if (race.round) {
             raceEl.appendChild(vgEl('span', 'vg-lower-race-round', race.round));
         }
         body.appendChild(raceEl);
-        body.appendChild(
-            vgEl('h2', 'vg-lower-event', vgFormatEventNameFull(race.eventType, vgState.lookup)),
-        );
+        const eventEl = vgEl('h2', 'vg-lower-event', vgFormatEventNameFull(race.eventType, vgState.lookup));
+        eventEl.dataset.vgLayout = 'lower-event';
+        body.appendChild(eventEl);
         panel.appendChild(body);
         main.appendChild(panel);
         main.appendChild(vgKriCreateLowerSponsorBox());
@@ -3916,9 +3921,24 @@ async function vgInit() {
     vgResetToIdle();
     vgBindKeyboard();
 
+    /* Published layout (data/vmix-layout.json + /api/vmix-layout) before first render; then poll. */
+    try {
+        await window.VmixLayout?.loadRemote?.();
+    } catch {
+        /* offline / no API — CSS defaults still render */
+    }
+    window.VmixLayout?.startRemoteSync?.();
+    document.addEventListener('altitudehd:layout', () => {
+        if (!vgPlayback.graphic || vgPlayback.state === 'idle' || vgIsLayoutDevMode()) return;
+        if (vgPlayback.state === 'hold') vgRefreshHoldContent();
+        else vgApplySavedLayout(vgPlayback.graphic);
+    });
+
     try {
         await vgReload();
         window.VmixKarapiro?.paintOps?.();
+        /* Layout editor (?dev=1) mounts before the CSVs arrive — let it re-preview with real data. */
+        if (vgIsLayoutDevMode()) document.dispatchEvent(new CustomEvent('altitudehd:dataready'));
     } catch (e) {
         const err = document.getElementById('vgError');
         if (err) {

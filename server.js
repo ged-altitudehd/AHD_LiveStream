@@ -20,7 +20,7 @@ const app = express();
 
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -69,6 +69,7 @@ app.all('/api/fetch-csv',      wrapHandler('./api/fetch-csv.js'));
 app.all('/api/check-csv',      wrapHandler('./api/check-csv.js'));
 app.all('/api/drive-archive',  wrapHandler('./api/drive-archive.js'));
 app.all('/api/race-cues',      wrapHandler('./api/race-cues.js'));
+app.all('/api/vmix-layout',    wrapHandler('./api/vmix-layout.js'));
 
 // ── Static files from public/ ───────────────────────────────────────
 app.use(express.static(join(__dirname, 'public'), {

@@ -695,6 +695,80 @@
         }
     }
 
+    function updateLiveMeta() {
+        const el = editor.panel?.querySelector('[data-field="liveMeta"]');
+        if (!el || !global.VmixLayout.getRemoteMeta) return;
+        const meta = global.VmixLayout.getRemoteMeta();
+        const live = global.VmixLayout.getRemoteLayout?.().live || {};
+        const regions = Object.keys(live[editor.theme]?.[editor.graphic] || {}).length;
+        if (meta.error) {
+            el.textContent = `Live layout: unavailable (${meta.error})`;
+            return;
+        }
+        const when = meta.updatedAt ? new Date(meta.updatedAt).toLocaleString() : 'never published';
+        const store = meta.persisted === false ? ' · NOT persisted (no KV)' : '';
+        el.textContent = `Live layout: ${regions} region${regions === 1 ? '' : 's'} for ${editor.graphic} · updated ${when}${store}`;
+    }
+
+    function promptToken() {
+        const current = global.VmixLayout.getLiveToken?.() || '';
+        const next = global.prompt(
+            'Layout publish token (VMIX_LAYOUT_TOKEN on Vercel). Stored in this browser only.',
+            current,
+        );
+        if (next == null) return;
+        global.VmixLayout.setLiveToken(next.trim());
+        setStatus(next.trim() ? 'Token saved in this browser.' : 'Token cleared.');
+    }
+
+    async function publishLive() {
+        if (!global.VmixLayout.publishLive) {
+            setStatus('Live publishing unavailable — reload vmix-layout.js', true);
+            return;
+        }
+        if (!global.VmixLayout.getLiveToken()) {
+            promptToken();
+            if (!global.VmixLayout.getLiveToken()) return;
+        }
+        /* Publish exactly what was saved in this browser for this graphic (Save region / Save all). */
+        const saved = global.VmixLayout.readAll()[editor.theme]?.[editor.graphic] || {};
+        const n = Object.keys(saved).length;
+        if (!n) {
+            setStatus('Nothing saved for this graphic yet — Save region (or Save all), then Publish live.', true);
+            return;
+        }
+        setStatus(`Publishing ${n} saved region${n === 1 ? '' : 's'}…`);
+        try {
+            const data = await global.VmixLayout.publishLive(editor.theme, editor.graphic, saved);
+            /* Live is now the source of truth — drop this browser's local copy so it matches vMix. */
+            global.VmixLayout.clearGraphic(editor.theme, editor.graphic);
+            previewGraphic(editor.graphic);
+            updateLiveMeta();
+            setStatus(
+                data?.persisted === false
+                    ? `Published ${n} region${n === 1 ? "" : "s"}, but the server has no KV — it will be lost on restart. ${data.warning || ''}`
+                    : `Published ${n} region${n === 1 ? "" : "s"} for ${editor.theme} / ${editor.graphic}. vMix picks it up within ~20 s.`,
+                data?.persisted === false,
+            );
+        } catch (err) {
+            setStatus(err instanceof Error ? err.message : 'Publish failed', true);
+        }
+    }
+
+    async function clearLiveGraphic() {
+        if (!global.VmixLayout.clearLive) return;
+        if (!global.confirm(`Remove the live layout for ${editor.theme} / ${editor.graphic} on every vMix machine?`)) return;
+        try {
+            await global.VmixLayout.clearLive(editor.theme, editor.graphic);
+            global.VmixLayout.clearInline(editor.theme, editor.graphic);
+            previewGraphic(editor.graphic);
+            updateLiveMeta();
+            setStatus(`Cleared live layout for ${editor.graphic} (CSS defaults + committed file remain).`);
+        } catch (err) {
+            setStatus(err instanceof Error ? err.message : 'Clear failed', true);
+        }
+    }
+
     function onPointerDown(e) {
         const pick = findSelectableFromEvent(e);
         if (!pick) return;
@@ -896,6 +970,14 @@
                 <button type="button" class="secondary" data-action="copy">Copy JSON (on-screen)</button>
                 <button type="button" class="danger" data-action="reset">Reset graphic</button>
             </div>
+            <h3 class="vg-layout-subhead">Live (all vMix machines)</h3>
+            <p class="vg-layout-live-meta" data-field="liveMeta">Live layout: —</p>
+            <p class="vg-layout-live-meta">Publish live sends the regions saved in this browser for this graphic to every vMix machine (merged over what is already live).</p>
+            <div class="vg-layout-actions">
+                <button type="button" class="primary" data-action="publish">Publish live</button>
+                <button type="button" class="secondary" data-action="clear-live">Clear live</button>
+                <button type="button" class="secondary" data-action="token">Set token</button>
+            </div>
             <p class="vg-layout-status" id="vgLayoutStatus"></p>
         `;
 
@@ -908,6 +990,7 @@
             editor.graphic = gSel.value;
             previewGraphic(editor.graphic);
             populateRegionSelect();
+            updateLiveMeta();
         });
 
         editor.panel.querySelector('#vgLayoutRegion').addEventListener('change', (e) => {
@@ -922,8 +1005,14 @@
                 else if (a === 'apply') applyFieldsToSelection();
                 else if (a === 'copy') copyJson();
                 else if (a === 'reset') resetGraphic();
+                else if (a === 'publish') publishLive();
+                else if (a === 'clear-live') clearLiveGraphic();
+                else if (a === 'token') promptToken();
             });
         });
+
+        updateLiveMeta();
+        global.document.addEventListener('altitudehd:layout', updateLiveMeta);
 
         const colorInput = editor.panel.querySelector('[data-field="color"]');
         if (colorInput) {
@@ -1044,6 +1133,13 @@
             setStatus(
                 'Layout v14 — Video backgrounds show at the pause point in dev. Playback region: text in, pause point (ms), scrubber, outro.',
             );
+
+            global.document.addEventListener('altitudehd:dataready', () => {
+                const err = global.document.getElementById('vgError');
+                if (err) err.hidden = true;
+                previewGraphic(editor.graphic);
+                syncFieldsFromSelection();
+            });
 
             getStage()?.addEventListener('pointerdown', onPointerDown);
             global.addEventListener('pointermove', onPointerMove);

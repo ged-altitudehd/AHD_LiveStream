@@ -4,7 +4,21 @@
  */
 (function (global) {
     const LS_KEY = 'altitudeHdVmixLayout_v2';
-    const LAYOUT_BUILD = 27;
+    const LAYOUT_BUILD = 28;
+
+    /** Remote layers: committed file (deploys with the site) and live API (Vercel KV). */
+    const REMOTE_FILE_URL = 'data/vmix-layout.json';
+    const REMOTE_API_URL = 'api/vmix-layout';
+    const REMOTE_POLL_MS = 20000;
+    const TOKEN_LS_KEY = 'altitudeHdVmixLayoutToken_v1';
+
+    const remote = {
+        file: {},
+        live: {},
+        meta: { updatedAt: null, source: null, persisted: null, loadedAt: null, error: null },
+        fingerprint: '',
+        timer: null,
+    };
 
     /** Baked-in layout defaults (localStorage overrides per region). */
     const DEFAULT_LAYOUTS = {
@@ -168,30 +182,7 @@
                     fontSize: '14.4px',
                 },
             },
-            lower: {
-                'lower-meta': {
-                    left: '500px',
-                    top: '900px',
-                    width: '100px',
-                    height: '28px',
-                    fontSize: '20px',
-                    color: '#0060BF',
-                },
-                'lower-race': {
-                    left: '202px',
-                    top: '890px',
-                    width: '280px',
-                    height: '28px',
-                    fontSize: '20px',
-                },
-                'lower-event': {
-                    left: '160px',
-                    top: '940px',
-                    width: '586px',
-                    height: '72px',
-                    color: '#0060BF',
-                },
-            },
+            /* lower: the KRI lower third is laid out by CSS; publish overrides via the editor or /api/vmix-layout. */
         },
         /* Positions from Milford GT templates (1920×1080) in gt-templates/extracted/ */
         'rnz-milford': {
@@ -503,11 +494,19 @@
         }
     }
 
+    function remoteRegion(theme, graphic, id) {
+        const file = remote.file[theme]?.[graphic]?.[id];
+        const live = remote.live[theme]?.[graphic]?.[id];
+        if (!file && !live) return null;
+        return { ...(file || {}), ...(live || {}) };
+    }
+
     function getRegion(theme, graphic, id) {
         const defaults = DEFAULT_LAYOUTS[theme]?.[graphic]?.[id];
+        const published = remoteRegion(theme, graphic, id);
         const saved = readAll()[theme]?.[graphic]?.[id];
-        if (!defaults && !saved) return null;
-        const merged = { ...(defaults || {}), ...(saved || {}) };
+        if (!defaults && !published && !saved) return null;
+        const merged = { ...(defaults || {}), ...(published || {}), ...(saved || {}) };
         const targets = global.document.querySelectorAll(
             `[data-vg-layout-target="${id}"]`,
         );
@@ -604,11 +603,23 @@
 
     function getRegions(theme, graphic) {
         const defaults = DEFAULT_LAYOUTS[theme]?.[graphic] || {};
+        const file = remote.file[theme]?.[graphic] || {};
+        const live = remote.live[theme]?.[graphic] || {};
         const saved = readAll()[theme]?.[graphic] || {};
         const out = {};
-        const ids = new Set([...Object.keys(defaults), ...Object.keys(saved)]);
+        const ids = new Set([
+            ...Object.keys(defaults),
+            ...Object.keys(file),
+            ...Object.keys(live),
+            ...Object.keys(saved),
+        ]);
         for (const id of ids) {
-            const merged = { ...(defaults[id] || {}), ...(saved[id] || {}) };
+            const merged = {
+                ...(defaults[id] || {}),
+                ...(file[id] || {}),
+                ...(live[id] || {}),
+                ...(saved[id] || {}),
+            };
             const targets = global.document.querySelectorAll(
                 `[data-vg-layout-target="${id}"]`,
             );
@@ -645,6 +656,123 @@
         });
     }
 
+    /* —— Remote layout (file + live API) —— */
+
+    async function fetchJson(url) {
+        const sep = url.includes('?') ? '&' : '?';
+        const res = await global.fetch(`${url}${sep}_=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
+        return res.json();
+    }
+
+    function layoutOf(data) {
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+        const layout = 'layout' in data ? data.layout : data;
+        if (!layout || typeof layout !== 'object' || Array.isArray(layout)) return {};
+        const out = {};
+        for (const [theme, graphics] of Object.entries(layout)) {
+            if (theme.startsWith('_') || !graphics || typeof graphics !== 'object') continue;
+            out[theme] = graphics;
+        }
+        return out;
+    }
+
+    /** Fetch both remote layers; resolves true when anything changed (and fires altitudehd:layout). */
+    async function loadRemote() {
+        const [fileRes, liveRes] = await Promise.allSettled([
+            fetchJson(REMOTE_FILE_URL),
+            fetchJson(REMOTE_API_URL),
+        ]);
+        if (fileRes.status === 'fulfilled') remote.file = layoutOf(fileRes.value);
+        if (liveRes.status === 'fulfilled') {
+            remote.live = layoutOf(liveRes.value);
+            remote.meta.updatedAt = liveRes.value?.updatedAt ?? null;
+            remote.meta.source = liveRes.value?.source ?? null;
+            remote.meta.persisted = liveRes.value?.persisted ?? null;
+            remote.meta.error = null;
+        } else {
+            remote.meta.error = liveRes.reason?.message || 'live layout unavailable';
+        }
+        remote.meta.loadedAt = Date.now();
+        const fingerprint = JSON.stringify([remote.file, remote.live]);
+        const changed = fingerprint !== remote.fingerprint;
+        remote.fingerprint = fingerprint;
+        if (changed) {
+            try {
+                global.document.dispatchEvent(
+                    new CustomEvent('altitudehd:layout', { detail: { meta: getRemoteMeta() } }),
+                );
+            } catch {
+                /* no document */
+            }
+        }
+        return changed;
+    }
+
+    function startRemoteSync(ms = REMOTE_POLL_MS) {
+        if (remote.timer) return;
+        remote.timer = global.setInterval(() => {
+            loadRemote().catch(() => {});
+        }, ms);
+    }
+
+    function stopRemoteSync() {
+        if (!remote.timer) return;
+        global.clearInterval(remote.timer);
+        remote.timer = null;
+    }
+
+    function getRemoteMeta() {
+        return { ...remote.meta };
+    }
+
+    function getRemoteLayout() {
+        return { file: remote.file, live: remote.live };
+    }
+
+    function getLiveToken() {
+        try {
+            return global.localStorage.getItem(TOKEN_LS_KEY) || '';
+        } catch {
+            return '';
+        }
+    }
+
+    function setLiveToken(token) {
+        try {
+            if (token) global.localStorage.setItem(TOKEN_LS_KEY, String(token).trim());
+            else global.localStorage.removeItem(TOKEN_LS_KEY);
+        } catch {
+            /* quota */
+        }
+    }
+
+    async function postLive(body, token) {
+        if (!token) throw new Error('No layout token set (Set token in the editor).');
+        const res = await global.fetch(REMOTE_API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Publish failed (HTTP ${res.status})`);
+        await loadRemote();
+        return data;
+    }
+
+    /** Publish region props for one graphic so every vMix instance picks them up. */
+    function publishLive(theme, graphic, regions, token = getLiveToken()) {
+        const clean = {};
+        for (const [id, props] of Object.entries(regions || {})) {
+            clean[id] = sanitizeRegionProps(id, props, false);
+        }
+        return postLive({ merge: { [theme]: { [graphic]: clean } } }, token);
+    }
+
+    function clearLive(theme, graphic, region, token = getLiveToken()) {
+        return postLive({ clear: { theme, graphic, region } }, token);
+    }
+
     global.VmixLayout = {
         LS_KEY,
         LAYOUT_BUILD,
@@ -662,5 +790,14 @@
         clearInline,
         applyStyle,
         sanitizeRegionProps,
+        loadRemote,
+        startRemoteSync,
+        stopRemoteSync,
+        getRemoteMeta,
+        getRemoteLayout,
+        getLiveToken,
+        setLiveToken,
+        publishLive,
+        clearLive,
     };
 })(typeof window !== 'undefined' ? window : globalThis);

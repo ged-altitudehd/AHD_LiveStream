@@ -1,0 +1,4 @@
+{
+  "_comment": "Committed layout overrides (theme → graphic → region → props). Deployed with the site; live edits from /api/vmix-layout sit on top. Keep {} unless you want a committed baseline.",
+  "layout": {}
+}

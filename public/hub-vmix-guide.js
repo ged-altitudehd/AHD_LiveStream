@@ -262,7 +262,7 @@ function hubRenderVmixGuide() {
                 return `<a href="${u.href}" target="_blank" rel="noopener">${theme} layout editor</a>`;
             })
             .join(' · ');
-        devNote.innerHTML = `<strong>Layout dev mode:</strong> drag text and logos into place, then save (${devLinks}). Uses this browser’s local storage — vMix on the same PC picks up saved positions.`;
+        devNote.innerHTML = `<strong>Layout dev mode:</strong> drag text and logos into place (${devLinks}). <strong>Save</strong> keeps positions in this browser only; <strong>Publish live</strong> (needs the layout token) pushes them to every vMix machine within ~20 s, no reload or deploy.`;
         examples.appendChild(devNote);
     }
 }
